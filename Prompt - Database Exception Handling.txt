@@ -1,0 +1,1194 @@
+Database Exception Standardization Refactoring
+
+Refactor the existing Java/Spring legacy application to standardize unhandled database exception propagation and logging across the two applications/modules: commission and hccss.
+
+The primary goals are:
+
+Introduce one shared DatabaseRuntimeException.
+Place shared technical exception infrastructure in core.
+Preserve all existing exception handling that has intentional business/application behavior.
+Remove the unnecessary legacy ModuleEnum / CrudOperation exception metadata where it is only used for error classification/logging.
+Centralize database error logging.
+Include SQL and parameters in server logs, with centralized parameter masking.
+Use a request trace ID to correlate the user's error page with the server log.
+Keep the user-facing JSP generic and expose only the trace ID.
+Avoid changing unrelated application behavior.
+1. Existing Project Structure
+
+The project currently has approximately this structure:
+
+com.aiab
+├── commission
+│   └── ...
+│
+├── core
+│   ├── annotation
+│   ├── audit
+│   ├── config
+│   ├── enums
+│   ├── exception
+│   ├── framework
+│   │   └── web
+│   │       ├── GlobalModelAttributes.java
+│   │       ├── SetEncoding.java
+│   │       ├── WebMvcConfig.java
+│   │       ├── ApplicationInfo.java
+│   │       └── SpringContextHolder.java
+│   ├── interceptors
+│   ├── logging
+│   ├── security
+│   └── utils
+│
+└── hccss
+    ├── controller
+    ├── daos
+    ├── dto
+    ├── enums
+    ├── exception
+    │   ├── database
+    │   ├── security
+    │   ├── BaseException.java
+    │   ├── BaseRuntimeException.java
+    │   ├── DownloadException.java
+    │   ├── DownloadFileException.java
+    │   ├── DuplicateKeyException.java
+    │   ├── DuplicateRecordException.java
+    │   ├── InvalidAgentException.java
+    │   ├── NoRecordException.java
+    │   ├── PolicyNotValidException.java
+    │   ├── RecordNotUpdateException.java
+    │   └── UploadException.java
+    ├── interceptor
+    └── service
+
+The project contains two applications/modules:
+
+commission
+hccss
+
+core is intended to contain common technical/infrastructure functionality.
+
+2. Target Packaging
+
+Use the following architectural structure:
+
+com.aiab
+│
+├── core
+│   │
+│   ├── exception
+│   │   ├── BaseException.java
+│   │   ├── BaseRuntimeException.java
+│   │   │
+│   │   └── database
+│   │       └── DatabaseRuntimeException.java
+│   │
+│   ├── framework
+│   │   └── web
+│   │       ├── GlobalExceptionHandler.java
+│   │       ├── GlobalModelAttributes.java
+│   │       ├── SetEncoding.java
+│   │       ├── WebMvcConfig.java
+│   │       ├── ApplicationInfo.java
+│   │       └── SpringContextHolder.java
+│   │
+│   └── logging
+│       └── DatabaseParameterMasker.java
+│
+├── commission
+│   └── application-specific code
+│
+└── hccss
+    ├── controller
+    ├── daos
+    ├── dto
+    ├── enums
+    ├── exception
+    │   ├── security
+    │   ├── DuplicateKeyException.java
+    │   ├── DuplicateRecordException.java
+    │   ├── InvalidAgentException.java
+    │   ├── NoRecordException.java
+    │   ├── PolicyNotValidException.java
+    │   ├── RecordNotUpdateException.java
+    │   ├── UploadException.java
+    │   └── DownloadException.java
+    ├── interceptor
+    └── service
+Architectural rule
+core
+
+Contains shared technical/infrastructure concerns used by both applications.
+
+Examples:
+
+DatabaseRuntimeException
+global web exception handling
+shared logging utilities
+common framework infrastructure
+commission
+
+Contains Commission-specific application/business functionality.
+
+hccss
+
+Contains HCCSS-specific application/business functionality and business/domain exceptions.
+
+Do not move HCCSS-specific business exceptions into core simply because they extend RuntimeException.
+
+3. Important Refactoring Principle
+
+Do not perform a blanket replacement of all exception handling.
+
+The objective is:
+
+Standardize database exceptions that are currently propagated upward, while preserving exceptions that already have intentional application-specific handling.
+
+Do not change behavior merely for the sake of standardization.
+
+4. First Inspect the Existing Codebase
+
+Before modifying code, inspect and identify:
+
+All database-related exception classes.
+All SQLException usages.
+All Spring DataAccessException usages.
+All persistence/JPA/Hibernate database exceptions.
+Existing custom database exceptions.
+Existing classes under:
+hccss.exception.database
+core.exception
+other database/DAO packages.
+All catch blocks involving:
+SQLException
+DataAccessException
+RuntimeException
+Exception
+existing database exceptions.
+Existing @ControllerAdvice.
+Existing @ExceptionHandler.
+Existing HandlerExceptionResolver.
+Existing interceptors.
+Existing trace ID implementation.
+Existing JSP error handling.
+Existing logging mechanisms.
+Existing exception-building methods such as:
+buildDataAccessException(...)
+similar wrapper/helper methods.
+Existing use of:
+ModuleEnum
+CrudOperation
+similar metadata used solely for exception categorization/logging.
+
+Before changing anything, understand how each exception currently propagates.
+
+5. Classify Existing Exception Handling
+
+Every relevant exception path must be classified into one of these categories.
+
+Category A — Already intentionally handled
+
+Example:
+
+try {
+    dao.execute();
+} catch (DuplicateKeyException ex) {
+    return handleDuplicate();
+}
+
+This is intentional application behavior.
+
+Action
+
+Leave it unchanged unless there is a clear reason it must participate in the new standardized database exception flow.
+
+Do not convert it automatically to DatabaseRuntimeException.
+
+Category B — Caught, logged, wrapped, and rethrown
+
+Example:
+
+catch (DataAccessException ex) {
+    BaseRuntimeException daEx =
+        buildDataAccessException(
+            ex,
+            ModuleEnum.ACCESS_AUTH,
+            CrudOperation.GET
+        );
+
+    LOGGER.error(..., daEx);
+    throw daEx;
+}
+
+This is a primary candidate for standardization.
+
+If the ModuleEnum and CrudOperation are only being used to categorize/log the database failure and are no longer required, replace this legacy pattern with:
+
+catch (DataAccessException ex) {
+    throw new DatabaseRuntimeException(
+        "Database operation failed",
+        sql,
+        parameters,
+        ex
+    );
+}
+
+The global exception handler will perform the centralized logging.
+
+Category C — Database exception simply propagates
+
+Example:
+
+public String getSomething() {
+    return jdbcTemplate.query(...);
+}
+
+If a database framework exception is allowed to propagate to the controller, standardize it at the appropriate database/DAO boundary where the SQL and parameters are available.
+
+Do not add unnecessary catches to service/controller layers.
+
+Category D — Exception swallowed
+
+Example:
+
+catch (Exception ex) {
+    LOGGER.error("Database error", ex);
+}
+
+If the exception is not rethrown, determine whether this is intentional.
+
+Do not automatically change every swallowed exception.
+
+If swallowing the exception is accidental and prevents the standard error flow, refactor it appropriately.
+
+If it is intentional recovery behavior, preserve it.
+
+6. Do NOT Convert All RuntimeException to DatabaseRuntimeException
+
+This is critical.
+
+Do not do:
+
+catch (RuntimeException ex) {
+    throw new DatabaseRuntimeException(...);
+}
+
+Do not do:
+
+catch (Exception ex) {
+    throw new DatabaseRuntimeException(...);
+}
+
+unless the code has established that the caught exception represents a database operation failure.
+
+The following must NOT automatically become DatabaseRuntimeException:
+
+NullPointerException
+IllegalArgumentException
+IllegalStateException
+business exceptions
+security exceptions
+validation exceptions
+application-specific exceptions
+programming errors
+
+Only actual database-related failures should become DatabaseRuntimeException.
+
+7. Create DatabaseRuntimeException
+
+Create:
+
+com.aiab.core.exception.database.DatabaseRuntimeException
+
+It should extend the existing common runtime exception hierarchy:
+
+BaseException
+    └── BaseRuntimeException
+            └── DatabaseRuntimeException
+
+Preserve the existing hierarchy and constructors where appropriate.
+
+The exception should contain:
+
+error message
+SQL/query
+parameters
+original cause
+
+Recommended conceptual implementation:
+
+public class DatabaseRuntimeException extends BaseRuntimeException {
+
+    private final String sql;
+    private final Object parameters;
+
+    public DatabaseRuntimeException(
+            String message,
+            String sql,
+            Object parameters,
+            Throwable cause) {
+
+        super(message, cause);
+        this.sql = sql;
+        this.parameters = parameters;
+    }
+
+    public String getSql() {
+        return sql;
+    }
+
+    public Object getParameters() {
+        return parameters;
+    }
+}
+
+Do not unnecessarily force parameters into List<Object>.
+
+Different database access implementations may represent parameters differently.
+
+Object is acceptable if required to support the existing codebase.
+
+Prefer immutable fields.
+
+8. Preserve the Original Exception
+
+The original database exception must always remain as the cause.
+
+Use:
+
+super(message, cause);
+
+Do not discard the original exception.
+
+The resulting exception chain should look like:
+
+DatabaseRuntimeException
+    └── cause
+          └── SQLException / DataAccessException / etc.
+                └── original stack trace
+
+The original stack trace must remain available for debugging.
+
+9. Standardize at the Database Boundary
+
+Convert database-specific exceptions into DatabaseRuntimeException at the lowest appropriate layer where:
+
+the database exception is known
+SQL/query is available
+parameters are available
+
+For example:
+
+try {
+    executeQuery();
+} catch (DataAccessException ex) {
+    throw new DatabaseRuntimeException(
+        "Database operation failed",
+        sql,
+        parameters,
+        ex
+    );
+}
+
+Or:
+
+try {
+    executeQuery();
+} catch (SQLException ex) {
+    throw new DatabaseRuntimeException(
+        "Database operation failed",
+        sql,
+        parameters,
+        ex
+    );
+}
+
+After conversion, allow it to propagate naturally.
+
+Do not add unnecessary catches in every service/controller.
+
+10. Remove Legacy Module/CRUD Exception Metadata Where No Longer Required
+
+Existing code may contain patterns such as:
+
+buildDataAccessException(
+    ex,
+    ModuleEnum.ACCESS_AUTH,
+    CrudOperation.GET
+);
+
+If ModuleEnum and CrudOperation are only being used to categorize database exceptions or construct the old exception, remove them from the new database exception flow.
+
+The standardized exception should instead carry:
+
+Trace ID
+SQL
+Parameters
+Original exception
+Stack trace
+
+For example:
+
+Trace ID: ABC123
+
+Database operation failed
+
+SQL:
+{call db_ebiz..po_selauth_select_authority (?,?)}
+
+Parameters:
+[user123, CCS]
+
+Caused by:
+DataAccessException
+...
+
+The SQL and original stack trace provide substantially more useful troubleshooting information than a generic:
+
+ACCESS_AUTH / GET
+
+Do not remove ModuleEnum or CrudOperation globally if they are used for other legitimate application functionality.
+
+Only remove them from the legacy database exception construction where they are no longer necessary.
+
+11. Existing Example to Refactor
+
+The existing code contains patterns similar to:
+
+try {
+    return jdbcTemplate.execute(...);
+} catch (DataAccessException ex) {
+
+    BaseRuntimeException daEx =
+        buildDataAccessException(
+            ex,
+            ModuleEnum.ACCESS_AUTH,
+            CrudOperation.GET
+        );
+
+    LOGGER.error(
+        "authorizedLevelError userId={} funcName={}",
+        userId,
+        funcName,
+        daEx
+    );
+
+    throw daEx;
+
+} catch (Exception ex) {
+
+    BaseRuntimeException daEx =
+        buildDataAccessException(
+            ex,
+            ModuleEnum.ACCESS_AUTH,
+            CrudOperation.GET
+        );
+
+    LOGGER.error(
+        "authorizedLevelError userId={} funcName={}",
+        userId,
+        funcName,
+        daEx
+    );
+
+    throw daEx;
+}
+
+Refactor only if these exceptions represent database failures.
+
+Prefer:
+
+try {
+    return jdbcTemplate.execute(...);
+} catch (DataAccessException ex) {
+    throw new DatabaseRuntimeException(
+        "Database operation failed",
+        sql,
+        parameters,
+        ex
+    );
+}
+
+Do not blindly retain:
+
+catch (Exception ex)
+
+because this may convert unrelated programming/application errors into database exceptions.
+
+If the existing broad Exception catch exists for a legitimate reason, inspect the actual operations and preserve appropriate behavior.
+
+12. Global Controller Advice
+
+Create or refactor the shared global controller advice at:
+
+com.aiab.core.framework.web.GlobalExceptionHandler
+
+Use:
+
+@ControllerAdvice
+
+This is shared web infrastructure and therefore belongs in core.framework.web.
+
+It should provide at least:
+
+@ExceptionHandler(DatabaseRuntimeException.class)
+
+and:
+
+@ExceptionHandler(RuntimeException.class)
+
+The specific database handler must take precedence over the generic runtime handler.
+
+Conceptually:
+
+@ControllerAdvice
+public class GlobalExceptionHandler {
+
+    @ExceptionHandler(DatabaseRuntimeException.class)
+    public String handleDatabaseException(
+            DatabaseRuntimeException ex,
+            Model model) {
+
+        // trace ID
+        // centralized logging
+        // SQL
+        // masked parameters
+        // original stack trace
+
+        model.addAttribute("traceId", traceId);
+
+        return "error";
+    }
+
+    @ExceptionHandler(RuntimeException.class)
+    public String handleRuntimeException(
+            RuntimeException ex,
+            Model model) {
+
+        // trace ID
+        // generic logging
+        // original stack trace
+
+        model.addAttribute("traceId", traceId);
+
+        return "error";
+    }
+}
+13. Preserve Existing Exception Handling
+
+Before introducing GlobalExceptionHandler, inspect all existing:
+
+@ControllerAdvice
+@ExceptionHandler
+HandlerExceptionResolver
+ExceptionResolver
+interceptors
+filters
+web.xml error mappings
+Spring exception mappings
+
+Do not create duplicate global exception handling.
+
+If an existing handler already performs this responsibility, refactor it rather than creating a competing handler.
+
+14. Trace ID
+
+Use the application's existing trace ID mechanism.
+
+Do not create a second unrelated trace ID mechanism.
+
+The trace ID should:
+
+Be generated once per request.
+Be available throughout the request.
+Be available to logging/MDC if MDC is already used.
+Be retrieved by the global exception handler.
+Be included in the server log.
+Be displayed on the error JSP.
+
+Do not generate a new trace ID every time the exception handler is invoked if one already exists.
+
+If the existing mechanism does not reliably provide a trace ID, improve the existing mechanism centrally.
+
+15. Database Error Logging
+
+For DatabaseRuntimeException, the centralized handler should log:
+
+trace ID
+SQL/query
+parameters after masking
+exception message
+complete exception stack trace
+
+Example:
+
+ERROR [traceId=ABC123]
+Database operation failed
+
+SQL:
+{call db_ebiz..po_selauth_select_authority (?,?)}
+
+Parameters:
+[user123, CCS]
+
+Caused by:
+org.springframework.dao.DataAccessException: ...
+    at ...
+    at ...
+
+Use the exception object when logging so that the complete cause chain and stack trace are retained.
+
+Do not do only:
+
+LOGGER.error(ex.getMessage());
+
+Use the exception itself.
+
+16. Centralized Parameter Masking
+
+Do not require every DAO/service method to manually mask parameters.
+
+Create shared centralized masking/formatting logic.
+
+Recommended location:
+
+com.aiab.core.logging.DatabaseParameterMasker
+
+or an equivalent existing shared logging package if a suitable abstraction already exists.
+
+The database exception itself should not perform logging or masking.
+
+Responsibilities should be separated:
+
+DatabaseRuntimeException
+    ↓
+contains raw context
+    ↓
+GlobalExceptionHandler
+    ↓
+DatabaseParameterMasker
+    ↓
+LOGGER
+17. Sensitive Parameter Handling
+
+The centralized masker should recognize sensitive parameter names where names are available.
+
+Examples:
+
+password
+passwd
+token
+accessToken
+refreshToken
+secret
+authorization
+apiKey
+credential
+
+Mask sensitive values as:
+
+****
+
+Do not log:
+
+passwords
+authentication tokens
+secrets
+credentials
+authorization headers
+other clearly sensitive security data
+
+Do not require every developer to remember to mask these manually.
+
+If parameters are positional:
+
+SELECT * FROM USER WHERE USERNAME = ? AND PASSWORD = ?
+
+and the application only provides:
+
+[user1, abc123]
+
+do not pretend that the logger knows which positional parameter is sensitive unless there is a reliable mechanism to determine it.
+
+Use the safest reasonable centralized behavior supported by the existing database abstraction.
+
+Also consider truncating very large parameter values to prevent log flooding.
+
+18. User-Facing Error JSP
+
+The error JSP must remain generic.
+
+It must NOT expose:
+
+SQL
+parameters
+exception messages
+stack traces
+database details
+internal class names
+database server details
+
+The JSP should display something equivalent to:
+
+System Error
+
+Something went wrong while processing your request.
+
+Reference ID: ABC123
+
+The reference/trace ID allows support staff to find the corresponding server log.
+
+19. Generic RuntimeException Handling
+
+For runtime exceptions that are not database exceptions:
+
+NullPointerException
+IllegalStateException
+IllegalArgumentException
+other RuntimeException
+
+the global handler should:
+
+Retrieve the existing trace ID.
+Log the exception with full stack trace.
+Return the standard error JSP.
+Display only the trace ID to the user.
+
+Do not include SQL or parameters for generic runtime exceptions.
+
+20. Exception Propagation Model
+
+The desired flow is:
+
+Database driver/framework exception
+        ↓
+DatabaseRuntimeException
+        ↓
+DAO / Repository
+        ↓
+Service
+        ↓
+Controller
+        ↓
+GlobalExceptionHandler
+        ↓
+error.jsp
+
+There should not be unnecessary exception rethrowing such as:
+
+try {
+    service.execute();
+} catch (DatabaseRuntimeException ex) {
+    throw ex;
+}
+
+Once the exception has been standardized, let it bubble naturally.
+
+21. Existing Handled Exceptions Must Not Be Broken
+
+This is a critical requirement.
+
+If an existing method intentionally handles an exception:
+
+try {
+    ...
+} catch (DuplicateKeyException ex) {
+    ...
+}
+
+or:
+
+try {
+    ...
+} catch (SomeBusinessException ex) {
+    ...
+}
+
+preserve that handling.
+
+Do not change it simply because the exception occurs inside a database-related method.
+
+The new standardization is primarily for exceptions that currently:
+
+database exception
+    ↓
+wrap
+    ↓
+log
+    ↓
+throw
+
+or:
+
+database exception
+    ↓
+propagate upward
+22. HCCSS-Specific Exceptions
+
+Do not move HCCSS-specific exceptions into core.
+
+Examples include:
+
+InvalidAgentException
+PolicyNotValidException
+NoRecordException
+DuplicateRecordException
+RecordNotUpdateException
+UploadException
+DownloadException
+
+If these represent HCCSS business/application concepts, they remain under:
+
+com.aiab.hccss.exception
+
+Only move a class to core if it is genuinely shared technical infrastructure.
+
+23. Commission-Specific Exceptions
+
+Likewise, Commission-specific exceptions should remain under the Commission application/module.
+
+Do not move them into core merely because both applications have an exception handling mechanism.
+
+24. Spring Component Scanning
+
+Verify that:
+
+com.aiab.core.framework.web.GlobalExceptionHandler
+
+is discovered by Spring in both:
+
+commission
+hccss
+
+Inspect the existing Spring configuration and component scanning.
+
+Do not assume that @ControllerAdvice will automatically work in every application context.
+
+If commission and hccss have different Spring contexts, ensure the shared advice is loaded into each appropriate web context.
+
+25. Transaction Behavior
+
+Be careful not to unintentionally change transaction behavior.
+
+The new:
+
+DatabaseRuntimeException extends RuntimeException
+
+is unchecked, so existing Spring transaction rollback behavior may apply differently from checked exceptions.
+
+Inspect existing transaction annotations/configuration.
+
+Do not alter transaction semantics unnecessarily.
+
+Verify that failed database operations still trigger the expected rollback behavior.
+
+26. Logging Responsibility
+
+The target responsibility should be:
+
+DAO/database layer
+
+Responsible for:
+
+identify database failure
+        ↓
+capture SQL
+        ↓
+capture parameters
+        ↓
+wrap as DatabaseRuntimeException
+
+It should not be responsible for final centralized error logging if the exception will propagate to the global handler.
+
+Global exception handler
+
+Responsible for:
+
+retrieve trace ID
+        ↓
+identify exception
+        ↓
+mask parameters
+        ↓
+log
+        ↓
+return error JSP
+JSP
+
+Responsible only for:
+
+display generic error
+display trace/reference ID
+27. Avoid Duplicate Logging
+
+Do not leave legacy DAO logging in place if the same exception will now be logged by the global exception handler.
+
+For example, change:
+
+catch (DataAccessException ex) {
+    LOGGER.error("Database error", ex);
+    throw new DatabaseRuntimeException(...);
+}
+
+to:
+
+catch (DataAccessException ex) {
+    throw new DatabaseRuntimeException(...);
+}
+
+when there is no legitimate reason for the local log.
+
+This avoids:
+
+DAO:
+ERROR Database error
+
+Global handler:
+ERROR Database error
+
+Global handler:
+ERROR Database error
+
+and keeps the server logs cleaner.
+
+If local logging contains legitimate diagnostic information that would otherwise be lost, preserve it deliberately.
+
+28. Do Not Log Twice Unnecessarily
+
+The preferred final behavior is one authoritative error log for the unhandled exception:
+
+trace ID
++
+SQL
++
+masked parameters
++
+full exception chain
++
+stack trace
+
+The trace ID should make the event easy to correlate with other request logs.
+
+29. Backward Compatibility
+
+This is a legacy system.
+
+Do not perform unrelated refactoring.
+
+Preserve:
+
+controller behavior
+service behavior
+DAO behavior
+transaction behavior
+existing business exception behavior
+existing JSP behavior
+existing security behavior
+existing Spring configuration
+existing successful database behavior
+
+Only change exception behavior required to establish the standardized database exception flow.
+
+30. Required Migration Logic
+
+For each existing database exception path:
+
+If it is intentionally handled
+KEEP
+If it is caught only to build a legacy exception and rethrow
+REFACTOR TO DatabaseRuntimeException
+If it simply propagates
+STANDARDIZE AT DATABASE BOUNDARY IF SQL/PARAMETERS ARE AVAILABLE
+If it is swallowed
+INSPECT AND DETERMINE WHETHER SWALLOWING IS INTENTIONAL
+If it catches broad Exception
+DO NOT AUTOMATICALLY CONVERT TO DatabaseRuntimeException
+31. Validation Requirements
+
+After implementation, verify all of the following.
+
+Database exception
+
+Given:
+
+SQLException / DataAccessException
+
+the result should be:
+
+DatabaseRuntimeException
+
+with:
+
+SQL
+Parameters
+Original cause
+
+preserved.
+
+Propagation
+
+Verify:
+
+DAO
+ ↓
+Service
+ ↓
+Controller
+ ↓
+GlobalExceptionHandler
+
+without unnecessary catches.
+
+Generic RuntimeException
+
+Verify:
+
+NullPointerException
+
+remains a generic RuntimeException and is not converted into DatabaseRuntimeException.
+
+Existing handling
+
+Verify that existing handlers such as:
+
+DuplicateKeyException
+business exceptions
+security exceptions
+validation exceptions
+
+continue to behave exactly as before where their handling is intentional.
+
+Logging
+
+Verify database errors contain:
+
+Trace ID
+SQL
+Masked parameters
+Original exception
+Full stack trace
+JSP
+
+Verify the JSP contains only:
+
+Generic error
+Trace/reference ID
+
+and does not expose internal information.
+
+Trace ID
+
+Verify the same trace ID can be used to locate the corresponding server log.
+
+Both applications
+
+Verify the shared:
+
+DatabaseRuntimeException
+GlobalExceptionHandler
+
+work for both:
+
+commission
+hccss
+32. Required Pre-Change Report
+
+Before modifying files, produce a concise report containing:
+
+Existing database exception classes found.
+Existing exception-building utilities.
+Existing @ControllerAdvice / exception handlers.
+Existing trace ID implementation.
+Existing error JSP mechanism.
+Existing database logging.
+Existing parameter handling.
+Existing ModuleEnum / CrudOperation usage.
+Existing catch blocks that appear to merely wrap/log/rethrow.
+Existing catch blocks that perform meaningful handling.
+Potential risks.
+Proposed migration plan.
+
+Do not modify the code until this inspection is complete.
+
+33. Required Post-Change Report
+
+After implementation, provide:
+
+Files created.
+Files modified.
+Files deleted/moved.
+Final package structure.
+Database exception types standardized.
+Existing exceptions intentionally left unchanged.
+Existing exception handlers preserved.
+Legacy ModuleEnum / CrudOperation usage removed from standardized database exception paths.
+Trace ID flow.
+SQL/parameter logging flow.
+Parameter masking approach.
+Global exception handler behavior.
+Error JSP behavior.
+Transaction/rollback considerations.
+Any remaining legacy exception paths.
+Tests performed.
+Any manual testing still required.
+Any risks or behavior changes identified.
+34. Final Desired Architecture
+
+The final architecture should conceptually be:
+
+                         HTTP Request
+                              │
+                              ▼
+                    Existing Trace ID
+                       Interceptor/Filter
+                              │
+                              ▼
+                         Controller
+                              │
+                              ▼
+                          Service
+                              │
+                              ▼
+                    DAO / Database Layer
+                              │
+                 ┌────────────┴────────────┐
+                 │                         │
+        Database succeeds          Database fails
+                 │                         │
+                 ▼                         ▼
+              return            DatabaseRuntimeException
+                                           │
+                                           ▼
+                                      propagates
+                                           │
+                                           ▼
+                                GlobalExceptionHandler
+                                           │
+                              ┌────────────┴────────────┐
+                              │                         │
+                              ▼                         ▼
+                     DatabaseRuntimeException    RuntimeException
+                              │                         │
+                              ▼                         ▼
+                     Mask parameters            Generic logging
+                              │                         │
+                              └────────────┬────────────┘
+                                           │
+                                           ▼
+                                      Log exception
+                                    + Trace ID
+                                    + SQL (DB only)
+                                    + masked parameters
+                                    + full stack
+                                           │
+                                           ▼
+                                       error.jsp
+                                           │
+                                           ▼
+                                   Trace ID only
+
+The key design principle is:
+
+Handled exceptions remain handled. Unhandled database failures are standardized into DatabaseRuntimeException. All unhandled runtime failures eventually reach the common GlobalExceptionHandler.
+
+Do not sacrifice existing application behavior merely to make the exception hierarchy uniform.
