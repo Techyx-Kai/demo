@@ -1,0 +1,266 @@
+I need you to modify the existing frontend project so that:
+
+- Vite 8 remains the standard build version for SIT, UAT, and PROD.
+- Vite 7 is used ONLY for local development.
+- Do not downgrade the project's deployment/build configuration from Vite 8.
+- Do not change the Jenkins/SIT/UAT/PROD build pipeline to Vite 7.
+
+## Objective
+
+Currently the project uses Vite 8.
+
+I want to introduce a local-development-only Vite 7 setup because of local development compatibility issues.
+
+The desired behaviour is:
+
+LOCAL DEVELOPMENT
+    ↓
+Vite 7
+
+SIT
+    ↓
+Vite 8
+
+UAT
+    ↓
+Vite 8
+
+PROD
+    ↓
+Vite 8
+
+## Important Constraints
+
+1. Vite 8 must remain the default version used by CI/CD and deployment builds.
+2. SIT, UAT, and PROD must continue using Vite 8.
+3. Do not modify Jenkins deployment behaviour unless absolutely necessary.
+4. Do not create a solution that can accidentally cause Vite 7 to be used during deployment.
+5. Do not require developers to commit changes to switch between Vite 7 and Vite 8.
+6. Avoid modifying application source code purely to support the version switch.
+7. Preserve the existing package-lock/package manager conventions.
+8. Do not blindly change dependency versions. First inspect the current package.json, lock file, npm scripts, Jenkins configuration, Dockerfile/build scripts, and Vite configuration.
+9. Check whether Vite 8 has dependencies/plugins that require Vite 8 and determine whether Vite 7 can coexist safely for local development.
+10. Preserve the existing Vite 8 dependency set for CI/CD.
+
+## Preferred Design
+
+Use an explicit local-development mechanism rather than changing the project's deployment dependency.
+
+For example, investigate whether the cleanest implementation is:
+
+- Keep Vite 8 in the normal package configuration used by CI/CD.
+- Provide a local-only Vite 7 installation or invocation.
+- Add an explicit local development command such as:
+
+    npm run dev:local
+
+which uses Vite 7.
+
+The existing deployment build should continue to use:
+
+    npm run build
+
+or whatever build command is currently used by Jenkins.
+
+If the existing project structure makes this approach unsafe or impractical, propose the smallest maintainable alternative.
+
+## Required Investigation
+
+Before making changes, inspect:
+
+1. package.json
+2. package-lock.json / yarn.lock / pnpm-lock.yaml
+3. Existing Vite version
+4. Existing Vite plugins
+5. vite.config.* / vite.config.ts / vite.config.js
+6. package manager and Node.js version
+7. npm scripts
+8. Jenkins pipeline/build configuration
+9. Dockerfile or deployment build configuration
+10. Any environment-specific build scripts
+11. Any references to Vite 8, Rolldown, or Vite-specific plugins
+
+Determine exactly where Vite 8 is currently selected and how Jenkins builds the application.
+
+## Version Isolation
+
+The final design must make the version boundary obvious:
+
+Local:
+
+    Vite 7
+
+CI/CD:
+
+    Vite 8
+
+Do not rely on developers manually editing package.json before committing.
+
+Do not introduce a mechanism where:
+
+    npm install
+
+can unexpectedly change the deployment version.
+
+Do not change the lock file in a way that causes Jenkins to resolve Vite 7.
+
+## Vite Configuration
+
+Check whether the current vite.config.* is compatible with both Vite 7 and Vite 8.
+
+If configuration changes are required, make them backwards-compatible.
+
+Do not duplicate the entire Vite configuration unless necessary.
+
+If the difference is only the Vite runtime version, keep one shared configuration.
+
+If Vite 7 and Vite 8 require materially different configuration, use a clear environment/local override rather than copying the whole configuration.
+
+## npm Scripts
+
+Review the existing scripts before adding new ones.
+
+Prefer clear commands such as:
+
+    npm run dev:local
+
+for Vite 7 local development, while retaining:
+
+    npm run build
+
+for the existing Vite 8 CI/CD build.
+
+Do not rename existing commands unless there is a strong reason.
+
+Document which command is intended for:
+
+- Local development
+- SIT
+- UAT
+- PROD
+
+## Jenkins / CI/CD
+
+The most important requirement is that Jenkins continues to use Vite 8.
+
+Verify the Jenkins build path.
+
+For example, if Jenkins currently executes:
+
+    npm ci
+    npm run build
+
+ensure that this continues to resolve and execute Vite 8.
+
+If a local-only dependency or override is introduced, ensure it cannot affect:
+
+    npm ci
+    npm run build
+
+in Jenkins.
+
+Pay particular attention to:
+
+- package.json overrides
+- npm aliases
+- lock files
+- environment variables
+- shell scripts
+- Docker build arguments
+- Node/npm installation steps
+
+## Do Not Use Environment Variables as the Sole Protection
+
+Do not solve this simply by doing something like:
+
+    VITE_VERSION=7
+
+and assuming the deployment environment will always set it correctly.
+
+The deployment path should be structurally protected from accidentally selecting Vite 7.
+
+## Validation
+
+After implementation, verify:
+
+### Local
+
+Run the local development command and confirm:
+
+    Vite 7.x
+
+is actually running.
+
+Verify normal local development still works:
+
+- Application starts
+- HMR works
+- TypeScript/JS compilation works
+- Existing Vite plugins work
+- Application can be accessed normally
+
+### CI/CD Simulation
+
+Verify the normal build command still resolves:
+
+    Vite 8.x
+
+Do not assume this based only on package.json. Inspect the actual dependency resolution.
+
+### Deployment
+
+Confirm that:
+
+    SIT → Vite 8
+    UAT → Vite 8
+    PROD → Vite 8
+
+remain unchanged.
+
+## Compatibility Check
+
+Before finalizing, check whether any existing dependency explicitly requires Vite 8.
+
+Pay particular attention to:
+
+- @vitejs/plugin-*
+- React/Vue/Angular Vite plugins
+- Rolldown-related packages
+- Vitest
+- TypeScript integration
+- ESLint Vite plugins
+- Vite configuration plugins
+
+If a plugin requires Vite 8 and therefore cannot work under Vite 7 locally, do not force the downgrade.
+
+Instead, identify the minimal compatible version/configuration required for local development and explain the trade-off.
+
+## Deliverables
+
+Make the required code/configuration changes.
+
+Then provide:
+
+1. Summary of the current Vite 8 setup.
+2. Exact changes made.
+3. How local development now uses Vite 7.
+4. How SIT/UAT/PROD continue using Vite 8.
+5. Exact commands for developers.
+6. Exact Jenkins/build command and why it still uses Vite 8.
+7. Dependency compatibility findings.
+8. Any risks or limitations.
+9. Files changed.
+10. A final verification showing:
+
+       Local  → Vite 7
+       SIT    → Vite 8
+       UAT    → Vite 8
+       PROD   → Vite 8
+
+## Important
+
+Do not start changing versions immediately.
+
+First analyse the existing project and determine the safest way to isolate Vite 7 to local development while preserving Vite 8 for all deployment environments.
+
+Prioritize maintainability and preventing accidental Vite 7 deployment over minimizing the number of changed files.
