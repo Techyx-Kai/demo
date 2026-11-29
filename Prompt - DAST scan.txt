@@ -1,0 +1,41 @@
+Please review and remediate all DAST security findings across our React Web and Spring MVC Backend applications.
+
+Our architecture:
+
+Web Ingress (ALB) → web-svc → React Pod
+
+API Ingress (ALB) → api-svc → Backend Pod
+
+React uses locally hosted JavaScript and calls the Backend through a separate API URL.
+
+Please address the following findings:
+
+Missing HTTP Strict Transport Security (HSTS).
+
+Missing X-Frame-Options.
+
+Missing X-Content-Type-Options.
+
+Missing Content Security Policy (CSP).
+
+SSL/TLS Weak Cipher Suites Supported.
+
+Implementation requirements:
+
+Configure HSTS and X-Content-Type-Options for both Web and API Ingresses.
+
+Configure X-Frame-Options and CSP for the Web Ingress.
+
+Define CSP based on actual React application requirements. Allow local resources and the required Backend API URL only.
+
+Configure TLS protocols and cipher suites at the actual ALB TLS termination point.
+
+Avoid duplicate or conflicting security headers.
+
+Ensure existing application functionality and API integrations are not affected.
+
+Test using CSP Report-Only before enforcing the CSP policy.
+
+After implementation, verify the response headers and TLS configuration, then rerun DAST to confirm all findings are resolved.
+
+Please provide the configuration changes and validation results.
